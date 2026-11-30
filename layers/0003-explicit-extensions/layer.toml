@@ -1,0 +1,14 @@
+[layer]
+enabled = true
+depends-on = ["0002-blueprint-extensions"]
+
+[vcs]
+commit-msg = "Accept explicitly supplied Blueprint extensions"
+
+[[operation]]
+[operation.patch]
+file = "changes.patch"
+
+[[operation]]
+[operation.overlay]
+directory = "overlay"

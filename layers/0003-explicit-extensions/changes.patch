@@ -1,0 +1,119 @@
+diff --git a/docs/extensions.md b/docs/extensions.md
+index 90f9912..1649769 100644
+--- a/docs/extensions.md
++++ b/docs/extensions.md
+@@ -1,6 +1,27 @@
+ # Extensions
+ 
+-Blueprint discovers `extensions/*.nix` and `extensions/<name>/default.nix` through its normal directory loader. A `.nix` file takes precedence over a same-named directory. Each extension returns an attribute set declaring the Blueprint area it extends. The supported area is `hosts`; unknown areas fail explicitly.
++Blueprint discovers `extensions/*.nix` and `extensions/<name>/default.nix` through its normal directory loader. A `.nix` file takes precedence over a same-named directory. Callers may also pass an `extensions` list to Blueprint. Each entry is an extension attribute set or a Nix path to a file or directory that imports to one. Entries can come from another flake's outputs, local imports, or inline values. The supported extension area is `hosts`; unknown areas fail explicitly.
++
++For example, a provider flake can export an extension and a consumer can enable it alongside its locally discovered extensions:
++
++```nix
++# Provider flake outputs
++outputs = inputs: {
++  blueprintExtensions.example = import ./extensions/example.nix;
++};
++
++# Consumer flake outputs (after declaring inputs.provider)
++outputs = inputs: inputs.blueprint {
++  inherit inputs;
++  prefix = ./.;
++  extensions = [
++    inputs.provider.blueprintExtensions.example
++    ./other-extension.nix
++  ];
++};
++```
++
++Pass an extension value, not a flake itself: each entry must have the same schema as a discovered extension. The list defaults to empty, leaving existing discovery unchanged. All discovered and explicitly supplied extensions share validation; duplicate processor names or files are errors regardless of origin.
+ 
+ ```nix
+ # extensions/example.nix
+diff --git a/lib/default.nix b/lib/default.nix
+index 265ada2..0c55114 100644
+--- a/lib/default.nix
++++ b/lib/default.nix
+@@ -174,30 +174,34 @@ in rec {
+       flake,
+       src,
+       systems,
++      extensions,
+     }:
+     let
+       # Extension files declare the Blueprint area they contribute to. Only
+       # host processors have a contract today; reject unknown areas explicitly.
+-      extensionProcessors = importDir (src + "/extensions") (entries:
+-        lib.mapAttrs (name: { path, ... }:
+-          let
+-            extension = import path;
+-            unknown = builtins.filter (scope: scope != "hosts") (builtins.attrNames extension);
+-          in
+-          assert lib.assertMsg (builtins.isAttrs extension) "Blueprint extension '${name}' must return an attribute set";
+-          assert lib.assertMsg (unknown == [ ]) "Blueprint extension '${name}' has unsupported scopes: ${lib.concatStringsSep ", " unknown}";
+-          assert lib.assertMsg (builtins.isAttrs (extension.hosts or { })) "Blueprint extension '${name}'.hosts must be a processor attribute set";
+-          extension.hosts or { }
+-        ) entries
++      localExtensions = importDir (src + "/extensions") (entries:
++        lib.mapAttrs (_: { path, ... }: import path) entries
+       );
+-      processors = lib.foldl' (registered: name:
++      declaredExtensions =
++        (lib.mapAttrsToList (name: value: { name = "extensions/${name}"; inherit value; }) localExtensions)
++        ++ (lib.imap0 (index: value: {
++          name = "extensions[${toString index}]";
++          inherit value;
++        }) extensions);
++      processors = lib.foldl' (registered: declaration:
+         let
+-          extension = extensionProcessors.${name};
+-          conflicts = builtins.attrNames (builtins.intersectAttrs registered extension);
+-        in if conflicts != [ ] then
+-          throw "Blueprint extension '${name}' registers duplicate host processors: ${lib.concatStringsSep ", " conflicts}"
+-        else registered // extension
+-      ) { } (builtins.attrNames extensionProcessors);
++          extension = if builtins.isPath declaration.value then import declaration.value else declaration.value;
++          unknown = builtins.filter (scope: scope != "hosts") (builtins.attrNames extension);
++          hostProcessors = extension.hosts or { };
++          conflicts = builtins.attrNames (builtins.intersectAttrs registered hostProcessors);
++        in
++        assert lib.assertMsg (builtins.isAttrs extension) "Blueprint extension '${declaration.name}' must return an attribute set";
++        assert lib.assertMsg (unknown == [ ]) "Blueprint extension '${declaration.name}' has unsupported scopes: ${lib.concatStringsSep ", " unknown}";
++        assert lib.assertMsg (builtins.isAttrs hostProcessors) "Blueprint extension '${declaration.name}'.hosts must be a processor attribute set";
++        if conflicts != [ ] then
++          throw "Blueprint extension '${declaration.name}' registers duplicate host processors: ${lib.concatStringsSep ", " conflicts}"
++        else registered // hostProcessors
++      ) { } declaredExtensions;
+       reservedClasses = [ "nixos" "nix-darwin" "system-manager" "robotnix" "nix-on-droid" ];
+       reservedFiles = [ "default.nix" "configuration.nix" "rpi-configuration.nix" "darwin-configuration.nix" "system-configuration.nix" ];
+       typeFiles = lib.mapAttrsToList (_: type: type.fileName) processors;
+@@ -872,6 +876,8 @@ in rec {
+       inputs,
+       # Literal source path; required for convention-based extension discovery.
+       prefix ? null,
++      # Additional extensions can be values exported by other flakes or paths.
++      extensions ? [ ],
+       # Used to configure nixpkgs
+       nixpkgs ? {
+         config = { };
+@@ -883,7 +889,7 @@ in rec {
+       inputs = bpInputs // inputs;
+       flake = inputs.self;
+ 
+-      inherit nixpkgs;
++      inherit nixpkgs extensions;
+ 
+       # Extension output names require discovery before self's output shape is
+       # known. A literal path avoids asking that same output set for its source.
+@@ -899,6 +905,10 @@ in rec {
+       expr = 1;
+       expected = 1;
+     };
++    testExtensionInputs = {
++      expr = import ../tests/extension-inputs { inputs = bpInputs; };
++      expected = true;
++    };
+   };
+ 
+   # Make this callable
