@@ -17,9 +17,9 @@ configuration file and evaluator, and provide Blueprint's system and flake
 context to each evaluator. Reject duplicate processors, file names, output
 names, reserved names and unsupported scopes to keep composition predictable.
 
-Existing local discovery remains enabled and the explicit list defaults to
-empty, so existing consumers retain their behavior. The extension contract
-remains independent of any particular host backend.
+The explicit list defaults to empty and can be combined with convention-based
+local discovery. The extension contract remains independent of any particular
+host backend.
 """
 
 [[operation]]
