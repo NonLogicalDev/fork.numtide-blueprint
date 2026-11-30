@@ -1,6 +1,27 @@
 # Extensions
 
-Blueprint discovers `extensions/*.nix` and `extensions/<name>/default.nix` through its normal directory loader. A `.nix` file takes precedence over a same-named directory. Each extension returns an attribute set declaring the Blueprint area it extends. The supported area is `hosts`; unknown areas fail explicitly.
+Blueprint discovers `extensions/*.nix` and `extensions/<name>/default.nix` through its normal directory loader. A `.nix` file takes precedence over a same-named directory. Callers may also pass an `extensions` list to Blueprint. Each entry is an extension attribute set or a Nix path to a file or directory that imports to one. Entries can come from another flake's outputs, local imports, or inline values. The supported extension area is `hosts`; unknown areas fail explicitly.
+
+For example, a provider flake can export an extension and a consumer can enable it alongside its locally discovered extensions:
+
+```nix
+# Provider flake outputs
+outputs = inputs: {
+  blueprintExtensions.example = import ./extensions/example.nix;
+};
+
+# Consumer flake outputs (after declaring inputs.provider)
+outputs = inputs: inputs.blueprint {
+  inherit inputs;
+  prefix = ./.;
+  extensions = [
+    inputs.provider.blueprintExtensions.example
+    ./other-extension.nix
+  ];
+};
+```
+
+Pass an extension value, not a flake itself: each entry must have the same schema as a discovered extension. The list defaults to empty, leaving existing discovery unchanged. All discovered and explicitly supplied extensions share validation; duplicate processor names or files are errors regardless of origin.
 
 ```nix
 # extensions/example.nix

@@ -87,35 +87,41 @@ index 7bd71ea..200e2f5 100644
 +    blueprint { inherit inputs; prefix = ./.; };
  }
 diff --git a/lib/default.nix b/lib/default.nix
-index 7efd41c..265ada2 100644
+index 7efd41c..3ec229a 100644
 --- a/lib/default.nix
 +++ b/lib/default.nix
-@@ -176,6 +176,41 @@ in rec {
+@@ -174,8 +174,47 @@ in rec {
+       flake,
+       src,
        systems,
++      extensions,
      }:
      let
 +      # Extension files declare the Blueprint area they contribute to. Only
 +      # host processors have a contract today; reject unknown areas explicitly.
-+      extensionProcessors = importDir (src + "/extensions") (entries:
-+        lib.mapAttrs (name: { path, ... }:
-+          let
-+            extension = import path;
-+            unknown = builtins.filter (scope: scope != "hosts") (builtins.attrNames extension);
-+          in
-+          assert lib.assertMsg (builtins.isAttrs extension) "Blueprint extension '${name}' must return an attribute set";
-+          assert lib.assertMsg (unknown == [ ]) "Blueprint extension '${name}' has unsupported scopes: ${lib.concatStringsSep ", " unknown}";
-+          assert lib.assertMsg (builtins.isAttrs (extension.hosts or { })) "Blueprint extension '${name}'.hosts must be a processor attribute set";
-+          extension.hosts or { }
-+        ) entries
++      localExtensions = importDir (src + "/extensions") (entries:
++        lib.mapAttrs (_: { path, ... }: import path) entries
 +      );
-+      processors = lib.foldl' (registered: name:
++      declaredExtensions =
++        (lib.mapAttrsToList (name: value: { name = "extensions/${name}"; inherit value; }) localExtensions)
++        ++ (lib.imap0 (index: value: {
++          name = "extensions[${toString index}]";
++          inherit value;
++        }) extensions);
++      processors = lib.foldl' (registered: declaration:
 +        let
-+          extension = extensionProcessors.${name};
-+          conflicts = builtins.attrNames (builtins.intersectAttrs registered extension);
-+        in if conflicts != [ ] then
-+          throw "Blueprint extension '${name}' registers duplicate host processors: ${lib.concatStringsSep ", " conflicts}"
-+        else registered // extension
-+      ) { } (builtins.attrNames extensionProcessors);
++          extension = if builtins.isPath declaration.value then import declaration.value else declaration.value;
++          unknown = builtins.filter (scope: scope != "hosts") (builtins.attrNames extension);
++          hostProcessors = extension.hosts or { };
++          conflicts = builtins.attrNames (builtins.intersectAttrs registered hostProcessors);
++        in
++        assert lib.assertMsg (builtins.isAttrs extension) "Blueprint extension '${declaration.name}' must return an attribute set";
++        assert lib.assertMsg (unknown == [ ]) "Blueprint extension '${declaration.name}' has unsupported scopes: ${lib.concatStringsSep ", " unknown}";
++        assert lib.assertMsg (builtins.isAttrs hostProcessors) "Blueprint extension '${declaration.name}'.hosts must be a processor attribute set";
++        if conflicts != [ ] then
++          throw "Blueprint extension '${declaration.name}' registers duplicate host processors: ${lib.concatStringsSep ", " conflicts}"
++        else registered // hostProcessors
++      ) { } declaredExtensions;
 +      reservedClasses = [ "nixos" "nix-darwin" "system-manager" "robotnix" "nix-on-droid" ];
 +      reservedFiles = [ "default.nix" "configuration.nix" "rpi-configuration.nix" "darwin-configuration.nix" "system-configuration.nix" ];
 +      typeFiles = lib.mapAttrsToList (_: type: type.fileName) processors;
@@ -132,7 +138,7 @@ index 7efd41c..265ada2 100644
        specialArgs = {
          inherit inputs flake;
          self = throw "self was renamed to flake";
-@@ -470,6 +505,11 @@ in rec {
+@@ -470,6 +509,11 @@ in rec {
                loadNixDarwin name (path + "/darwin-configuration.nix")
              else if builtins.pathExists (path + "/system-configuration.nix") then
                loadSystemManager name (path + "/system-configuration.nix")
@@ -144,7 +150,7 @@ index 7efd41c..265ada2 100644
              else if builtins.hasAttr name homesNested then
                # If there are any home configurations defined for this host, they
                # must be standalone configurations since there is no OS config.
-@@ -483,6 +523,20 @@ in rec {
+@@ -483,6 +527,20 @@ in rec {
          lib.filterAttrs (_n: v: v != null) hostsOrNull
        );
  
@@ -165,7 +171,7 @@ index 7efd41c..265ada2 100644
        hostsByCategory = lib.mapAttrs (_: hosts: lib.listToAttrs hosts) (
          lib.groupBy (
            x:
-@@ -498,7 +552,9 @@ in rec {
+@@ -498,7 +556,9 @@ in rec {
              "nixOnDroidConfigurations"
            else
              throw "host '${x.name}' of class '${x.value.class or "unknown"}' not supported"
@@ -176,7 +182,7 @@ index 7efd41c..265ada2 100644
        );
  
        publisherArgs = {
-@@ -592,9 +648,7 @@ in rec {
+@@ -592,9 +652,7 @@ in rec {
            });
          in
          scope.packageSet;
@@ -187,7 +193,16 @@ index 7efd41c..265ada2 100644
        formatter = eachSystem (
          { pkgs, perSystem, ... }:
          perSystem.self.formatter or pkgs.nixfmt-tree
-@@ -795,14 +849,28 @@ in rec {
+@@ -784,7 +842,7 @@ in rec {
+               flake-registry = ""
+               '
+ 
+-              nix-unit --flake ${flake}#lib.tests ${
++              nix-unit --flake path:${flake}#lib.tests ${
+                 toString (
+                   lib.mapAttrsToList (k: v: "--override-input ${k} ${v}") (builtins.removeAttrs inputs [ "self" ])
+                 )
+@@ -795,15 +853,31 @@ in rec {
            })
          )
        );
@@ -216,11 +231,17 @@ index 7efd41c..265ada2 100644
 -      # Load the blueprint from this path
 +      # Literal source path; required for convention-based extension discovery.
        prefix ? null,
++      # Additional extensions can be values exported by other flakes or paths.
++      extensions ? [ ],
        # Used to configure nixpkgs
        nixpkgs ? {
-@@ -817,15 +885,10 @@ in rec {
+         config = { };
+@@ -815,17 +889,12 @@ in rec {
+       inputs = bpInputs // inputs;
+       flake = inputs.self;
  
-       inherit nixpkgs;
+-      inherit nixpkgs;
++      inherit nixpkgs extensions;
  
 -      src =
 -        if prefix == null then
@@ -238,6 +259,17 @@ index 7efd41c..265ada2 100644
  
        # Make compatible with github:nix-systems/default
        systems = if lib.isList systems then systems else import systems;
+@@ -836,6 +905,10 @@ in rec {
+       expr = 1;
+       expected = 1;
+     };
++    testExtensionInputs = {
++      expr = import ../tests/extension-inputs { inputs = bpInputs; };
++      expected = true;
++    };
+   };
+ 
+   # Make this callable
 diff --git a/templates/default/flake.nix b/templates/default/flake.nix
 index d4f031d..6abf023 100644
 --- a/templates/default/flake.nix
