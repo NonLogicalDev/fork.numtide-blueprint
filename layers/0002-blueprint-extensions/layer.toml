@@ -3,7 +3,24 @@ enabled = true
 depends-on = ["0001-blueprint-upstream"]
 
 [vcs]
-commit-msg = "Discover scoped extension processors by convention"
+commit-msg = """
+feat: compose Blueprint host extensions from local and flake inputs
+
+Blueprint consumers need to add host capabilities without embedding their
+schemas or deployment behavior in Blueprint itself. Extensions can also
+come from other flakes, so discovery cannot depend only on files in the
+consumer's source tree.
+
+Discover local extensions by convention and accept an explicit list of
+extension values or importable paths. Register host processors with their
+configuration file and evaluator, and provide Blueprint's system and flake
+context to each evaluator. Reject duplicate processors, file names, output
+names, reserved names and unsupported scopes to keep composition predictable.
+
+Existing local discovery remains enabled and the explicit list defaults to
+empty. Cover local, inline, path and external-flake extensions and collision
+handling with Blueprint's Nix checks; document the extension contract.
+"""
 
 [[operation]]
 [operation.patch]
