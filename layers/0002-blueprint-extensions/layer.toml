@@ -1,0 +1,14 @@
+[layer]
+enabled = true
+depends-on = ["0001-blueprint-upstream"]
+
+[vcs]
+commit-msg = "Discover scoped extension processors by convention"
+
+[[operation]]
+[operation.patch]
+file = "changes.patch"
+
+[[operation]]
+[operation.overlay]
+directory = "overlay"

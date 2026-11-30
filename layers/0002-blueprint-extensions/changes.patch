@@ -1,0 +1,307 @@
+diff --git a/docs/content/getting-started/configuration.md b/docs/content/getting-started/configuration.md
+index ac04f03..1b8b694 100644
+--- a/docs/content/getting-started/configuration.md
++++ b/docs/content/getting-started/configuration.md
+@@ -13,11 +13,9 @@ Below we provide more detail on each, along with examples.
+ 
+ ## prefix
+ 
+-Set this if you want to load the blueprint from a directory within the repository other than the flake location.
++Supply the literal Nix path holding the Blueprint folders, usually `./.` or `./nix`. Extension discovery determines output names before the flake’s `self` output shape exists, so deriving the source from `self` would recurse.
+ 
+-Default: "."
+-
+-Type: string.
++Required. Type: path; string and null values are rejected.
+ 
+ For example, add the following prefix line to your output invocation:
+ 
+@@ -25,7 +23,7 @@ For example, add the following prefix line to your output invocation:
+ outputs = inputs:
+   inputs.blueprint {
+     inherit inputs;
+-    prefix = "nix/";
++    prefix = ./nix;
+   };
+ ```
+ 
+@@ -47,6 +45,7 @@ Example:
+ {
+   outputs = inputs: inputs.blueprint {
+     inherit inputs;
++    prefix = ./.;
+     systems = [ "aarch64-linux" "x86_64-linux" ];
+   };
+ }
+@@ -66,6 +65,7 @@ For example, the following sets the allowUnfree attribute of nixpkgs.config to t
+ {
+   outputs = inputs: inputs.blueprint {
+     inherit inputs;
++    prefix = ./.;
+     nixpkgs.config.allowUnfree = true;
+   };
+ }
+@@ -85,6 +85,7 @@ Here's an example that creates a couple of overlays; the first ("otherflake") re
+ {
+   outputs = inputs: inputs.blueprint {
+     inherit inputs;
++    prefix = ./.;
+     nixpkgs.overlays = [
+       inputs.otherflake.overlays.default
+       (final: prev: {
+diff --git a/docs/content/getting-started/folder_structure.md b/docs/content/getting-started/folder_structure.md
+index f8f7458..9363cbd 100644
+--- a/docs/content/getting-started/folder_structure.md
++++ b/docs/content/getting-started/folder_structure.md
+@@ -401,7 +401,7 @@ For that, blueprint also emits a `mkPackagesFor` function that re-loads the
+ ```nix
+ outputs = inputs:
+   let
+-    bp = inputs.blueprint { inherit inputs; };
++    bp = inputs.blueprint { inherit inputs; prefix = ./.; };
+   in
+   bp // {
+     overlays.default = final: _prev: {
+diff --git a/docs/content/getting-started/install.md b/docs/content/getting-started/install.md
+index 0cf5a23..01bcfac 100644
+--- a/docs/content/getting-started/install.md
++++ b/docs/content/getting-started/install.md
+@@ -44,7 +44,7 @@ In a moment we'll look at what you can do with this file. Meanwhile, here's the
+   };
+ 
+   # Load the blueprint
+-  outputs = inputs: inputs.blueprint { inherit inputs; };
++  outputs = inputs: inputs.blueprint { inherit inputs; prefix = ./.; };
+ }
+ ```
+ 
+diff --git a/flake.nix b/flake.nix
+index 7bd71ea..200e2f5 100644
+--- a/flake.nix
++++ b/flake.nix
+@@ -12,5 +12,5 @@
+       # Use self to create self
+       blueprint = import ./lib { inherit inputs; };
+     in
+-    blueprint { inherit inputs; };
++    blueprint { inherit inputs; prefix = ./.; };
+ }
+diff --git a/lib/default.nix b/lib/default.nix
+index 7efd41c..265ada2 100644
+--- a/lib/default.nix
++++ b/lib/default.nix
+@@ -176,6 +176,41 @@ in rec {
+       systems,
+     }:
+     let
++      # Extension files declare the Blueprint area they contribute to. Only
++      # host processors have a contract today; reject unknown areas explicitly.
++      extensionProcessors = importDir (src + "/extensions") (entries:
++        lib.mapAttrs (name: { path, ... }:
++          let
++            extension = import path;
++            unknown = builtins.filter (scope: scope != "hosts") (builtins.attrNames extension);
++          in
++          assert lib.assertMsg (builtins.isAttrs extension) "Blueprint extension '${name}' must return an attribute set";
++          assert lib.assertMsg (unknown == [ ]) "Blueprint extension '${name}' has unsupported scopes: ${lib.concatStringsSep ", " unknown}";
++          assert lib.assertMsg (builtins.isAttrs (extension.hosts or { })) "Blueprint extension '${name}'.hosts must be a processor attribute set";
++          extension.hosts or { }
++        ) entries
++      );
++      processors = lib.foldl' (registered: name:
++        let
++          extension = extensionProcessors.${name};
++          conflicts = builtins.attrNames (builtins.intersectAttrs registered extension);
++        in if conflicts != [ ] then
++          throw "Blueprint extension '${name}' registers duplicate host processors: ${lib.concatStringsSep ", " conflicts}"
++        else registered // extension
++      ) { } (builtins.attrNames extensionProcessors);
++      reservedClasses = [ "nixos" "nix-darwin" "system-manager" "robotnix" "nix-on-droid" ];
++      reservedFiles = [ "default.nix" "configuration.nix" "rpi-configuration.nix" "darwin-configuration.nix" "system-configuration.nix" ];
++      typeFiles = lib.mapAttrsToList (_: type: type.fileName) processors;
++      validProcessors = builtins.all (name:
++        let type = processors.${name};
++        in !(builtins.elem name reservedClasses)
++          && builtins.isString type.fileName
++          && builtins.match "[^/]+\\.nix" type.fileName != null
++          && !(builtins.elem type.fileName reservedFiles)
++          && builtins.isFunction type.evaluate
++      ) (builtins.attrNames processors)
++        && builtins.length (lib.unique typeFiles) == builtins.length typeFiles;
++
+       specialArgs = {
+         inherit inputs flake;
+         self = throw "self was renamed to flake";
+@@ -470,6 +505,11 @@ in rec {
+               loadNixDarwin name (path + "/darwin-configuration.nix")
+             else if builtins.pathExists (path + "/system-configuration.nix") then
+               loadSystemManager name (path + "/system-configuration.nix")
++            else if builtins.any (type: builtins.pathExists (path + "/${type.fileName}"))
++              (builtins.attrValues processors) then
++              # Registered capabilities are collected independently below,
++              # including alongside any operating-system configuration.
++              null
+             else if builtins.hasAttr name homesNested then
+               # If there are any home configurations defined for this host, they
+               # must be standalone configurations since there is no OS config.
+@@ -483,6 +523,20 @@ in rec {
+         lib.filterAttrs (_n: v: v != null) hostsOrNull
+       );
+ 
++      modulesForProcessor = name: type:
++        let
++          fromFiles = importDir (src + "/hosts") (entries:
++            lib.mapAttrs (_: { path, ... }: path + "/${type.fileName}")
++              (lib.filterAttrs (_: { path, ... }:
++                builtins.pathExists (path + "/${type.fileName}")
++              ) entries)
++          );
++          # An explicit class/value selects this type's module. It overrides
++          # its conventional sibling file, without hiding other capabilities.
++          fromDefaults = lib.mapAttrs (_: host: host.value)
++            (lib.filterAttrs (_: host: host.class == name) hosts);
++        in fromFiles // fromDefaults;
++
+       hostsByCategory = lib.mapAttrs (_: hosts: lib.listToAttrs hosts) (
+         lib.groupBy (
+           x:
+@@ -498,7 +552,9 @@ in rec {
+             "nixOnDroidConfigurations"
+           else
+             throw "host '${x.name}' of class '${x.value.class or "unknown"}' not supported"
+-        ) (lib.attrsToList hosts)
++        ) (lib.attrsToList (lib.filterAttrs (_: host:
++          !(builtins.hasAttr host.class processors)
++        ) hosts))
+       );
+ 
+       publisherArgs = {
+@@ -592,9 +648,7 @@ in rec {
+           });
+         in
+         scope.packageSet;
+-    in
+-    # FIXME: maybe there are two layers to this. The blueprint, and then the mapping to flake outputs.
+-    {
++      blueprintOutputs = {
+       formatter = eachSystem (
+         { pkgs, perSystem, ... }:
+         perSystem.self.formatter or pkgs.nixfmt-tree
+@@ -795,14 +849,28 @@ in rec {
+           })
+         )
+       );
+-    };
++      };
++    in
++    assert lib.assertMsg validProcessors "Blueprint processors require unique .nix file names, callable evaluators and names/files distinct from built-in OS types";
++    lib.foldl' (outputs: name:
++      let
++        type = processors.${name};
++        evaluated = type.evaluate {
++          inherit inputs flake lib eachSystem;
++          modules = modulesForProcessor name type;
++        };
++        conflicts = builtins.attrNames (builtins.intersectAttrs outputs evaluated);
++      in if conflicts != [ ] then
++        throw "Blueprint processor '${name}' conflicts with existing outputs: ${lib.concatStringsSep ", " conflicts}"
++      else outputs // evaluated
++    ) blueprintOutputs (builtins.attrNames processors);
+ 
+   # Create a new flake blueprint
+   mkBlueprint =
+     {
+       # Pass the flake inputs to blueprint
+       inputs,
+-      # Load the blueprint from this path
++      # Literal source path; required for convention-based extension discovery.
+       prefix ? null,
+       # Used to configure nixpkgs
+       nixpkgs ? {
+@@ -817,15 +885,10 @@ in rec {
+ 
+       inherit nixpkgs;
+ 
+-      src =
+-        if prefix == null then
+-          inputs.self
+-        else if builtins.isPath prefix then
+-          prefix
+-        else if builtins.isString prefix then
+-          "${inputs.self}/${prefix}"
+-        else
+-          throw "${builtins.typeOf prefix} is not supported for the prefix";
++      # Extension output names require discovery before self's output shape is
++      # known. A literal path avoids asking that same output set for its source.
++      src = if builtins.isPath prefix then prefix else
++        throw "Blueprint requires a literal source prefix, for example prefix = ./.; (string/null prefixes would recurse during extension discovery)";
+ 
+       # Make compatible with github:nix-systems/default
+       systems = if lib.isList systems then systems else import systems;
+diff --git a/templates/default/flake.nix b/templates/default/flake.nix
+index d4f031d..6abf023 100644
+--- a/templates/default/flake.nix
++++ b/templates/default/flake.nix
+@@ -9,5 +9,5 @@
+   };
+ 
+   # Load the blueprint
+-  outputs = inputs: inputs.blueprint { inherit inputs; };
++  outputs = inputs: inputs.blueprint { inherit inputs; prefix = ./.; };
+ }
+diff --git a/templates/home-manager-standalone/flake.nix b/templates/home-manager-standalone/flake.nix
+index 734a848..bd13e56 100644
+--- a/templates/home-manager-standalone/flake.nix
++++ b/templates/home-manager-standalone/flake.nix
+@@ -17,5 +17,6 @@
+     inputs:
+     inputs.blueprint {
+       inherit inputs;
++      prefix = ./.;
+     };
+ }
+diff --git a/templates/nixos-and-darwin-shared-homes/flake.nix b/templates/nixos-and-darwin-shared-homes/flake.nix
+index 4f18cf5..506d716 100644
+--- a/templates/nixos-and-darwin-shared-homes/flake.nix
++++ b/templates/nixos-and-darwin-shared-homes/flake.nix
+@@ -16,5 +16,5 @@
+   };
+ 
+   # Load the blueprint
+-  outputs = inputs: inputs.blueprint { inherit inputs; };
++  outputs = inputs: inputs.blueprint { inherit inputs; prefix = ./.; };
+ }
+diff --git a/templates/system-manager/flake.nix b/templates/system-manager/flake.nix
+index e059f16..9019d5b 100644
+--- a/templates/system-manager/flake.nix
++++ b/templates/system-manager/flake.nix
+@@ -11,5 +11,5 @@
+   };
+ 
+   # Load the blueprint
+-  outputs = inputs: inputs.blueprint { inherit inputs; };
++  outputs = inputs: inputs.blueprint { inherit inputs; prefix = ./.; };
+ }
+diff --git a/templates/toml-devenvs/flake.nix b/templates/toml-devenvs/flake.nix
+index fa17acc..b1112ce 100644
+--- a/templates/toml-devenvs/flake.nix
++++ b/templates/toml-devenvs/flake.nix
+@@ -11,5 +11,5 @@
+   };
+ 
+   # Load the blueprint
+-  outputs = inputs: inputs.blueprint { inherit inputs; };
++  outputs = inputs: inputs.blueprint { inherit inputs; prefix = ./.; };
+ }
+diff --git a/templates/treefmt-and-git-hooks/flake.nix b/templates/treefmt-and-git-hooks/flake.nix
+index 0c4760c..a93cffd 100644
+--- a/templates/treefmt-and-git-hooks/flake.nix
++++ b/templates/treefmt-and-git-hooks/flake.nix
+@@ -15,6 +15,6 @@
+     inputs:
+     inputs.blueprint {
+       inherit inputs;
+-      prefix = "nix";
++      prefix = ./nix;
+     };
+ }
