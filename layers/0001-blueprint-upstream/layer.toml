@@ -7,5 +7,5 @@ commit-msg = "Import pinned Blueprint upstream"
 
 [[operation]]
 [operation.git-clone]
-url = "https://github.com/numtide/blueprint.git"
+url = "git@github.com:numtide/blueprint.git"
 commit = "2bf123541bd5024046f32299c9f8a6cc6bdd8a9f"
