@@ -1,54 +1,3 @@
-diff --git a/docs/content/getting-started/configuration.md b/docs/content/getting-started/configuration.md
-index ac04f03..1b8b694 100644
---- a/docs/content/getting-started/configuration.md
-+++ b/docs/content/getting-started/configuration.md
-@@ -13,11 +13,9 @@ Below we provide more detail on each, along with examples.
- 
- ## prefix
- 
--Set this if you want to load the blueprint from a directory within the repository other than the flake location.
-+Supply the literal Nix path holding the Blueprint folders, usually `./.` or `./nix`. Extension discovery determines output names before the flake’s `self` output shape exists, so deriving the source from `self` would recurse.
- 
--Default: "."
--
--Type: string.
-+Required. Type: path; string and null values are rejected.
- 
- For example, add the following prefix line to your output invocation:
- 
-@@ -25,7 +23,7 @@ For example, add the following prefix line to your output invocation:
- outputs = inputs:
-   inputs.blueprint {
-     inherit inputs;
--    prefix = "nix/";
-+    prefix = ./nix;
-   };
- ```
- 
-@@ -47,6 +45,7 @@ Example:
- {
-   outputs = inputs: inputs.blueprint {
-     inherit inputs;
-+    prefix = ./.;
-     systems = [ "aarch64-linux" "x86_64-linux" ];
-   };
- }
-@@ -66,6 +65,7 @@ For example, the following sets the allowUnfree attribute of nixpkgs.config to t
- {
-   outputs = inputs: inputs.blueprint {
-     inherit inputs;
-+    prefix = ./.;
-     nixpkgs.config.allowUnfree = true;
-   };
- }
-@@ -85,6 +85,7 @@ Here's an example that creates a couple of overlays; the first ("otherflake") re
- {
-   outputs = inputs: inputs.blueprint {
-     inherit inputs;
-+    prefix = ./.;
-     nixpkgs.overlays = [
-       inputs.otherflake.overlays.default
-       (final: prev: {
 diff --git a/docs/content/getting-started/folder_structure.md b/docs/content/getting-started/folder_structure.md
 index f8f7458..9363cbd 100644
 --- a/docs/content/getting-started/folder_structure.md
@@ -87,10 +36,10 @@ index 7bd71ea..200e2f5 100644
 +    blueprint { inherit inputs; prefix = ./.; };
  }
 diff --git a/lib/default.nix b/lib/default.nix
-index 7efd41c..3ec229a 100644
+index 7efd41c..8c95fbb 100644
 --- a/lib/default.nix
 +++ b/lib/default.nix
-@@ -174,8 +174,47 @@ in rec {
+@@ -174,8 +174,42 @@ in rec {
        flake,
        src,
        systems,
@@ -99,15 +48,10 @@ index 7efd41c..3ec229a 100644
      let
 +      # Extension files declare the Blueprint area they contribute to. Only
 +      # host processors have a contract today; reject unknown areas explicitly.
-+      localExtensions = importDir (src + "/extensions") (entries:
-+        lib.mapAttrs (_: { path, ... }: import path) entries
-+      );
-+      declaredExtensions =
-+        (lib.mapAttrsToList (name: value: { name = "extensions/${name}"; inherit value; }) localExtensions)
-+        ++ (lib.imap0 (index: value: {
-+          name = "extensions[${toString index}]";
-+          inherit value;
-+        }) extensions);
++      declaredExtensions = lib.imap0 (index: value: {
++        name = "extensions[${toString index}]";
++        inherit value;
++      }) extensions;
 +      processors = lib.foldl' (registered: declaration:
 +        let
 +          extension = if builtins.isPath declaration.value then import declaration.value else declaration.value;
@@ -138,7 +82,7 @@ index 7efd41c..3ec229a 100644
        specialArgs = {
          inherit inputs flake;
          self = throw "self was renamed to flake";
-@@ -470,6 +509,11 @@ in rec {
+@@ -470,6 +504,11 @@ in rec {
                loadNixDarwin name (path + "/darwin-configuration.nix")
              else if builtins.pathExists (path + "/system-configuration.nix") then
                loadSystemManager name (path + "/system-configuration.nix")
@@ -150,7 +94,7 @@ index 7efd41c..3ec229a 100644
              else if builtins.hasAttr name homesNested then
                # If there are any home configurations defined for this host, they
                # must be standalone configurations since there is no OS config.
-@@ -483,6 +527,20 @@ in rec {
+@@ -483,6 +522,20 @@ in rec {
          lib.filterAttrs (_n: v: v != null) hostsOrNull
        );
  
@@ -171,7 +115,7 @@ index 7efd41c..3ec229a 100644
        hostsByCategory = lib.mapAttrs (_: hosts: lib.listToAttrs hosts) (
          lib.groupBy (
            x:
-@@ -498,7 +556,9 @@ in rec {
+@@ -498,7 +551,9 @@ in rec {
              "nixOnDroidConfigurations"
            else
              throw "host '${x.name}' of class '${x.value.class or "unknown"}' not supported"
@@ -182,7 +126,7 @@ index 7efd41c..3ec229a 100644
        );
  
        publisherArgs = {
-@@ -592,9 +652,7 @@ in rec {
+@@ -592,9 +647,7 @@ in rec {
            });
          in
          scope.packageSet;
@@ -193,7 +137,7 @@ index 7efd41c..3ec229a 100644
        formatter = eachSystem (
          { pkgs, perSystem, ... }:
          perSystem.self.formatter or pkgs.nixfmt-tree
-@@ -784,7 +842,7 @@ in rec {
+@@ -784,7 +837,7 @@ in rec {
                flake-registry = ""
                '
  
@@ -202,7 +146,7 @@ index 7efd41c..3ec229a 100644
                  toString (
                    lib.mapAttrsToList (k: v: "--override-input ${k} ${v}") (builtins.removeAttrs inputs [ "self" ])
                  )
-@@ -795,15 +853,31 @@ in rec {
+@@ -795,15 +848,31 @@ in rec {
            })
          )
        );
@@ -229,36 +173,22 @@ index 7efd41c..3ec229a 100644
        # Pass the flake inputs to blueprint
        inputs,
 -      # Load the blueprint from this path
-+      # Literal source path; required for convention-based extension discovery.
++      # Load the blueprint from this path.
        prefix ? null,
 +      # Additional extensions can be values exported by other flakes or paths.
 +      extensions ? [ ],
        # Used to configure nixpkgs
        nixpkgs ? {
          config = { };
-@@ -815,17 +889,12 @@ in rec {
+@@ -815,7 +884,7 @@ in rec {
        inputs = bpInputs // inputs;
        flake = inputs.self;
  
 -      inherit nixpkgs;
 +      inherit nixpkgs extensions;
  
--      src =
--        if prefix == null then
--          inputs.self
--        else if builtins.isPath prefix then
--          prefix
--        else if builtins.isString prefix then
--          "${inputs.self}/${prefix}"
--        else
--          throw "${builtins.typeOf prefix} is not supported for the prefix";
-+      # Extension output names require discovery before self's output shape is
-+      # known. A literal path avoids asking that same output set for its source.
-+      src = if builtins.isPath prefix then prefix else
-+        throw "Blueprint requires a literal source prefix, for example prefix = ./.; (string/null prefixes would recurse during extension discovery)";
- 
-       # Make compatible with github:nix-systems/default
-       systems = if lib.isList systems then systems else import systems;
+       src =
+         if prefix == null then
 @@ -836,6 +905,10 @@ in rec {
        expr = 1;
        expected = 1;

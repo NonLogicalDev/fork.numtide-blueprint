@@ -1,9 +1,8 @@
 # Extensions
 
-Blueprint discovers `extensions/*.nix` and `extensions/<name>/default.nix` through its normal directory loader. A `.nix` file takes precedence over a same-named directory. Callers may also pass an `extensions` list to Blueprint. Each entry is an extension attribute set or a Nix path to a file or directory that imports to one. Entries can come from another flake's outputs, local imports, or inline values. The supported extension area is `hosts`; unknown areas fail explicitly.
+Blueprint enables extensions only through its `extensions` argument, which defaults to an empty list. Each entry is an extension attribute set or a Nix path to a file or directory that imports to one. Entries can come from another flake's outputs, local imports, or inline values. The supported extension area is `hosts`; unknown areas fail explicitly. Files in an `extensions/` directory have no effect unless listed.
 
-For example, a provider flake can export an extension and a consumer can enable it alongside its locally discovered extensions:
-
+For example, a provider flake can export an extension and a consumer can enable it alongside a local extension:
 ```nix
 # Provider flake outputs
 outputs = inputs: {
@@ -21,7 +20,7 @@ outputs = inputs: inputs.blueprint {
 };
 ```
 
-Pass an extension value, not a flake itself: each entry must have the same schema as a discovered extension. The list defaults to empty, leaving existing discovery unchanged. All discovered and explicitly supplied extensions share validation; duplicate processor names or files are errors regardless of origin.
+Pass an extension value, not a flake itself. Every listed extension is validated; duplicate processor names or files are errors regardless of origin.
 
 ```nix
 # extensions/example.nix
@@ -46,4 +45,4 @@ All registered files are discovered independently, including beside an OS config
 
 Processor names must be unique across extensions. Built-in OS class names and configuration file names are reserved. Registered file names must be distinct `.nix` basenames. Evaluators cannot overwrite Blueprint outputs or another evaluator's output; conflicting names fail explicitly. Blueprint contains no backend-specific schemas, target resolution, secret handling or deployment execution.
 
-A literal Nix path `prefix` is required (for example `prefix = ./.;` or `prefix = ./config;`); string and null prefixes are rejected. Discovery must know the source path before those output names can be evaluated; deriving it from the same flake’s `self` would create a recursive dependency.
+The optional `prefix` selects the Blueprint source directory, as described in the configuration guide.

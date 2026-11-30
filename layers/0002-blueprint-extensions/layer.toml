@@ -4,22 +4,16 @@ depends-on = ["0001-blueprint-upstream"]
 
 [vcs]
 commit-msg = """
-feat: compose Blueprint host extensions from local and flake inputs
+feat: compose explicitly registered Blueprint extensions
 
 Blueprint consumers need to add host capabilities without embedding their
-schemas or deployment behavior in Blueprint itself. Extensions can also
-come from other flakes, so discovery cannot depend only on files in the
-consumer's source tree.
+schemas or deployment behavior in Blueprint itself. Accept a list of extension
+values or importable paths, including values exported by other flakes.
 
-Discover local extensions by convention and accept an explicit list of
-extension values or importable paths. Register host processors with their
-configuration file and evaluator, and provide Blueprint's system and flake
-context to each evaluator. Reject duplicate processors, file names, output
-names, reserved names and unsupported scopes to keep composition predictable.
-
-The explicit list defaults to empty and can be combined with convention-based
-local discovery. The extension contract remains independent of any particular
-host backend.
+Register each host processor with its configuration file and evaluator, and
+provide Blueprint's system and flake context to the evaluator. Reject duplicate
+processors, file names, output names, reserved names and unsupported scopes.
+An empty list registers no extensions; local files are never loaded implicitly.
 """
 
 [[operation]]
