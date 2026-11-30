@@ -44,7 +44,7 @@ In a moment we'll look at what you can do with this file. Meanwhile, here's the 
   };
 
   # Load the blueprint
-  outputs = inputs: inputs.blueprint { inherit inputs; };
+  outputs = inputs: inputs.blueprint { inherit inputs; prefix = ./.; };
 }
 ```
 

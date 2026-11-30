@@ -12,5 +12,5 @@
       # Use self to create self
       blueprint = import ./lib { inherit inputs; };
     in
-    blueprint { inherit inputs; };
+    blueprint { inherit inputs; prefix = ./.; };
 }

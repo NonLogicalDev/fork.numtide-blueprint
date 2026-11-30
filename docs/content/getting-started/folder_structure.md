@@ -401,7 +401,7 @@ For that, blueprint also emits a `mkPackagesFor` function that re-loads the
 ```nix
 outputs = inputs:
   let
-    bp = inputs.blueprint { inherit inputs; };
+    bp = inputs.blueprint { inherit inputs; prefix = ./.; };
   in
   bp // {
     overlays.default = final: _prev: {

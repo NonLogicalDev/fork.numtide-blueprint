@@ -174,8 +174,42 @@ in rec {
       flake,
       src,
       systems,
+      extensions,
     }:
     let
+      # Extension files declare the Blueprint area they contribute to. Only
+      # host processors have a contract today; reject unknown areas explicitly.
+      declaredExtensions = lib.imap0 (index: value: {
+        name = "extensions[${toString index}]";
+        inherit value;
+      }) extensions;
+      processors = lib.foldl' (registered: declaration:
+        let
+          extension = if builtins.isPath declaration.value then import declaration.value else declaration.value;
+          unknown = builtins.filter (scope: scope != "hosts") (builtins.attrNames extension);
+          hostProcessors = extension.hosts or { };
+          conflicts = builtins.attrNames (builtins.intersectAttrs registered hostProcessors);
+        in
+        assert lib.assertMsg (builtins.isAttrs extension) "Blueprint extension '${declaration.name}' must return an attribute set";
+        assert lib.assertMsg (unknown == [ ]) "Blueprint extension '${declaration.name}' has unsupported scopes: ${lib.concatStringsSep ", " unknown}";
+        assert lib.assertMsg (builtins.isAttrs hostProcessors) "Blueprint extension '${declaration.name}'.hosts must be a processor attribute set";
+        if conflicts != [ ] then
+          throw "Blueprint extension '${declaration.name}' registers duplicate host processors: ${lib.concatStringsSep ", " conflicts}"
+        else registered // hostProcessors
+      ) { } declaredExtensions;
+      reservedClasses = [ "nixos" "nix-darwin" "system-manager" "robotnix" "nix-on-droid" ];
+      reservedFiles = [ "default.nix" "configuration.nix" "rpi-configuration.nix" "darwin-configuration.nix" "system-configuration.nix" ];
+      typeFiles = lib.mapAttrsToList (_: type: type.fileName) processors;
+      validProcessors = builtins.all (name:
+        let type = processors.${name};
+        in !(builtins.elem name reservedClasses)
+          && builtins.isString type.fileName
+          && builtins.match "[^/]+\\.nix" type.fileName != null
+          && !(builtins.elem type.fileName reservedFiles)
+          && builtins.isFunction type.evaluate
+      ) (builtins.attrNames processors)
+        && builtins.length (lib.unique typeFiles) == builtins.length typeFiles;
+
       specialArgs = {
         inherit inputs flake;
         self = throw "self was renamed to flake";
@@ -470,6 +504,11 @@ in rec {
               loadNixDarwin name (path + "/darwin-configuration.nix")
             else if builtins.pathExists (path + "/system-configuration.nix") then
               loadSystemManager name (path + "/system-configuration.nix")
+            else if builtins.any (type: builtins.pathExists (path + "/${type.fileName}"))
+              (builtins.attrValues processors) then
+              # Registered capabilities are collected independently below,
+              # including alongside any operating-system configuration.
+              null
             else if builtins.hasAttr name homesNested then
               # If there are any home configurations defined for this host, they
               # must be standalone configurations since there is no OS config.
@@ -482,6 +521,20 @@ in rec {
         in
         lib.filterAttrs (_n: v: v != null) hostsOrNull
       );
+
+      modulesForProcessor = name: type:
+        let
+          fromFiles = importDir (src + "/hosts") (entries:
+            lib.mapAttrs (_: { path, ... }: path + "/${type.fileName}")
+              (lib.filterAttrs (_: { path, ... }:
+                builtins.pathExists (path + "/${type.fileName}")
+              ) entries)
+          );
+          # An explicit class/value selects this type's module. It overrides
+          # its conventional sibling file, without hiding other capabilities.
+          fromDefaults = lib.mapAttrs (_: host: host.value)
+            (lib.filterAttrs (_: host: host.class == name) hosts);
+        in fromFiles // fromDefaults;
 
       hostsByCategory = lib.mapAttrs (_: hosts: lib.listToAttrs hosts) (
         lib.groupBy (
@@ -498,7 +551,9 @@ in rec {
             "nixOnDroidConfigurations"
           else
             throw "host '${x.name}' of class '${x.value.class or "unknown"}' not supported"
-        ) (lib.attrsToList hosts)
+        ) (lib.attrsToList (lib.filterAttrs (_: host:
+          !(builtins.hasAttr host.class processors)
+        ) hosts))
       );
 
       publisherArgs = {
@@ -592,9 +647,7 @@ in rec {
           });
         in
         scope.packageSet;
-    in
-    # FIXME: maybe there are two layers to this. The blueprint, and then the mapping to flake outputs.
-    {
+      blueprintOutputs = {
       formatter = eachSystem (
         { pkgs, perSystem, ... }:
         perSystem.self.formatter or pkgs.nixfmt-tree
@@ -784,7 +837,7 @@ in rec {
               flake-registry = ""
               '
 
-              nix-unit --flake ${flake}#lib.tests ${
+              nix-unit --flake path:${flake}#lib.tests ${
                 toString (
                   lib.mapAttrsToList (k: v: "--override-input ${k} ${v}") (builtins.removeAttrs inputs [ "self" ])
                 )
@@ -795,15 +848,31 @@ in rec {
           })
         )
       );
-    };
+      };
+    in
+    assert lib.assertMsg validProcessors "Blueprint processors require unique .nix file names, callable evaluators and names/files distinct from built-in OS types";
+    lib.foldl' (outputs: name:
+      let
+        type = processors.${name};
+        evaluated = type.evaluate {
+          inherit inputs flake lib eachSystem;
+          modules = modulesForProcessor name type;
+        };
+        conflicts = builtins.attrNames (builtins.intersectAttrs outputs evaluated);
+      in if conflicts != [ ] then
+        throw "Blueprint processor '${name}' conflicts with existing outputs: ${lib.concatStringsSep ", " conflicts}"
+      else outputs // evaluated
+    ) blueprintOutputs (builtins.attrNames processors);
 
   # Create a new flake blueprint
   mkBlueprint =
     {
       # Pass the flake inputs to blueprint
       inputs,
-      # Load the blueprint from this path
+      # Load the blueprint from this path.
       prefix ? null,
+      # Additional extensions can be values exported by other flakes or paths.
+      extensions ? [ ],
       # Used to configure nixpkgs
       nixpkgs ? {
         config = { };
@@ -815,7 +884,7 @@ in rec {
       inputs = bpInputs // inputs;
       flake = inputs.self;
 
-      inherit nixpkgs;
+      inherit nixpkgs extensions;
 
       src =
         if prefix == null then
@@ -835,6 +904,10 @@ in rec {
     testPass = {
       expr = 1;
       expected = 1;
+    };
+    testExtensionInputs = {
+      expr = import ../tests/extension-inputs { inputs = bpInputs; };
+      expected = true;
     };
   };
 
